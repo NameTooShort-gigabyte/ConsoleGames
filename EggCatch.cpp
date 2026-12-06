@@ -59,17 +59,15 @@ int main() {
         bool isBlue;
     };
 
-    // Function to calculate speed multiplier based on updated score milestones (starts at 300)
+    // Function to calculate speed multiplier and score boost based on score milestones
     auto getSpeedMultiplier = [](int currentScore) {
         if (currentScore < 300) return 1.0f;
-        if (currentScore < 1000) return 1.5f; // First 1.5x tier triggered at 300 score
+        if (currentScore < 1000) return 1.5f; 
         
-        // For 1,000 and above, calculate tiers (1k = tier 2, 10k = tier 3, etc.)
         int tier = (int)log10(currentScore) - 2; 
         return (float)pow(1.5, tier + 1);
     };
 
-    // Pass score by reference so spawnEgg always reads the live score
     auto spawnEgg = [&getSpeedMultiplier, &score]() {
         Egg e;
         e.x = (float)(rand() % (WIDTH - 4) + 2);
@@ -81,14 +79,14 @@ int main() {
         
         int chance = rand() % 100; // 0 to 99
         if (chance == 0) {
-            e.isBlue = true;     // 1 in 100 chance for Blue Egg
+            e.isBlue = true;     
             e.isSpecial = false;
         } else if (chance < 10) {
             e.isBlue = false;
-            e.isSpecial = true;  // 10% chance for Red Egg
+            e.isSpecial = true;  
         } else {
             e.isBlue = false;
-            e.isSpecial = false; // Normal egg
+            e.isSpecial = false; 
         }
         return e;
     };
@@ -154,18 +152,21 @@ int main() {
         // Check if egg reached the basket line
         if (intEggY == basket.y) {
             if (intEggX >= basket.x && intEggX < basket.x + basketWidth) {
+                // Apply score multiplier based on current speed boost tier
+                float scoreMultiplier = getSpeedMultiplier(score);
+
                 if (egg.isBlue) {
-                    score += 100;
+                    score += (int)(100 * scoreMultiplier);
                     basketWidth += 2; // Make basket bigger
                     if (basketWidth > 14) basketWidth = 14; 
                     if (basket.x + basketWidth > WIDTH - 1) {
                         basket.x = WIDTH - 1 - basketWidth;
                     }
                 } else if (egg.isSpecial) {
-                    score += 50;
+                    score += (int)(50 * scoreMultiplier);
                     lives++;
                 } else {
-                    score += 10;
+                    score += (int)(10 * scoreMultiplier);
                 }
                 moveCursor(intEggX, intEggY);
                 cout << " "; // Clean up catch spot
