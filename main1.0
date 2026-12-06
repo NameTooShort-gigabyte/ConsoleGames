@@ -1,0 +1,743 @@
+#include <iostream>
+#include <chrono>
+#include <thread>
+#include <string>
+#include <variant>
+#include <vector>
+#include <bits/stdc++.h>
+using namespace std;
+#include <iostream>
+#include <thread>
+#include <chrono>
+#include <string>
+
+using namespace std;
+
+class Connect4 {
+private:
+    int board[6][7] = {0};
+    int turn = 1;
+    int step = 0;
+    string msg = "P1_TURN";
+
+    // Draw the fully framed game screen with team-colored flying coins on win
+    void drawGame(int animRow = -1, int col = -1, int player = 0, int confettiPhase = 0, int winningPlayer = 0) {
+        cout << "\033[2J\033[H"; // Clear screen
+        
+        string coinColor = "\033[37m"; // Default white/gray
+        if (winningPlayer == 1) coinColor = "\033[31m";
+        else if (winningPlayer == 2) coinColor = "\033[33m";
+
+        // Outer Frame Top
+        cout << "============================================" << endl;
+
+        // Confetti Row 1
+        if (confettiPhase == 1) {
+            cout << "|  " << coinColor << "0" << "\033[0m   " << "      \033[36m*WINNER*\033[0m      " << "     " << coinColor << "0" << "\033[0m  |" << endl;
+        } else if (confettiPhase == 2) {
+            cout << "|      " << coinColor << "0" << "\033[0m   " << "                 " << "   " << coinColor << "0" << "\033[0m      |" << endl;
+        } else {
+            cout << "|                                          |" << endl;
+        }
+
+        // Message Box Header
+        cout << "|    __________________________________    |" << endl;
+        cout << "|   |                                  |   |" << endl;
+        
+        cout << "|   |  ";
+        if (msg == "P1_TURN") {
+            cout << "Player 1's turn (\033[31mRed\033[0m)         ";
+        } else if (msg == "P2_TURN") {
+            cout << "Player 2's turn (\033[33mYellow\033[0m)      ";
+        } else if (msg == "RED_DROP") {
+            cout << "\033[31mRed dropping...\033[0m                  ";
+        } else if (msg == "YELLOW_DROP") {
+            cout << "\033[33mYellow dropping...\033[0m               ";
+        } else if (msg == "P1_WIN") {
+            cout << "\033[31mPlayer 1 (Red) Wins!\033[0m             ";
+        } else if (msg == "P2_WIN") {
+            cout << "\033[33mPlayer 2 (Yellow) Wins!\033[0m          ";
+        } else {
+            string padded = msg;
+            if (padded.length() < 34) padded += string(34 - padded.length(), ' ');
+            cout << padded.substr(0, 34);
+        }
+        cout << "  |   |" << endl;
+
+        cout << "|   |                                  |   |" << endl;
+        cout << "|    ----------------------------------    |" << endl;
+
+        // Confetti Row 2
+        if (confettiPhase == 1) {
+            cout << "|      " << coinColor << "0" << "\033[0m   " << "                             " << coinColor << "0" << "\033[0m      |" << endl;
+        } else if (confettiPhase == 2) {
+            cout << "|  " << coinColor << "0" << "\033[0m        " << "                             " << "   " << coinColor << "0" << "\033[0m  |" << endl;
+        } else {
+            cout << "|                                          |" << endl;
+        }
+
+        string indent = "            "; 
+
+        // Board slots
+        cout << indent << "| _|_|_|_|_|_|_|_|" << endl;
+        cout << indent << "| " << endl;
+
+        for (int i = 5; i >= 0; i--) {
+            cout << indent << "| "; 
+            for (int j = 0; j < 7; j++) {
+                if (i == animRow && j == col) {
+                    if (player == 1) cout << "\033[31m" << 0 << "\033[0m ";
+                    else cout << "\033[33m" << 0 << "\033[0m ";
+                } 
+                else if (board[i][j] == 0) {
+                    cout << board[i][j] << " ";
+                }
+                else if (board[i][j] == 1) {
+                    cout << "\033[31m" << 0 << "\033[0m ";
+                }
+                else if (board[i][j] == 2) {
+                    cout << "\033[33m" << 0 << "\033[0m ";
+                }
+            }
+            cout << "|" << endl;
+        }
+        cout << indent << "| ________________" << endl;
+        cout << "============================================" << endl;
+    }
+
+    // Drop animation
+    void insertAnimation(int col, int targetRow, int player) {
+        for (int i = 5; i >= targetRow; i--) {
+            drawGame(i, col, player, 0, 0);
+            this_thread::sleep_for(chrono::milliseconds(75));
+        }
+    }
+
+    // Celebration
+    void triggerWinCelebration(int winningPlayer) {
+        string winKey = (winningPlayer == 1) ? "P1_WIN" : "P2_WIN";
+        string emptyKey = "                          "; 
+        string oldMsg = msg;
+
+        for (int i = 0; i < 6; i++) {
+            msg = winKey;
+            drawGame(-1, -1, 0, 1, winningPlayer);
+            this_thread::sleep_for(chrono::milliseconds(300));
+
+            msg = emptyKey;
+            drawGame(-1, -1, 0, 2, winningPlayer);
+            this_thread::sleep_for(chrono::milliseconds(300));
+        }
+
+        msg = winKey;
+        drawGame(-1, -1, 0, 1, winningPlayer);
+        msg = oldMsg;
+    }
+
+    // Win check helper
+    bool checkWin(int player) {
+        // Horizontal
+        for (int r = 0; r < 6; r++)
+            for (int c = 0; c < 4; c++)
+                if (board[r][c] == player && board[r][c+1] == player && board[r][c+2] == player && board[r][c+3] == player)
+                    return true;
+        // Vertical
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 7; c++)
+                if (board[r][c] == player && board[r+1][c] == player && board[r+2][c] == player && board[r+3][c] == player)
+                    return true;
+        // Diagonal (positive)
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++)
+                if (board[r][c] == player && board[r+1][c+1] == player && board[r+2][c+2] == player && board[r+3][c+3] == player)
+                    return true;
+        // Diagonal (negative)
+        for (int r = 3; r < 6; r++)
+            for (int c = 0; c < 4; c++)
+                if (board[r][c] == player && board[r-1][c+1] == player && board[r-2][c+2] == player && board[r-3][c+3] == player)
+                    return true;
+        return false;
+    }
+
+public:
+    // Main game loop
+    void run() {
+        while (step < 42) {
+            drawGame();
+            
+            cout << "\nPlayer " << turn << (turn == 1 ? " (Red)" : " (Yellow)") << ", choose column (1-7): ";
+            int x;
+            cin >> x;
+            
+            if (cin.fail()) {
+                cin.clear();
+                cin.ignore(10000, '\n');
+                msg = "Invalid input! Use numbers 1-7.";
+                continue;
+            }
+            
+            x = x - 1;
+            if (x < 0 || x > 6) {
+                msg = "Out of bounds! Choose 1 to 7.";
+                continue;
+            }
+
+            int y = -1;
+            for (int i = 0; i < 6; i++) {
+                if (board[i][x] == 0) {
+                    y = i;
+                    break; 
+                }
+            }
+            
+            if (y == -1) {
+                msg = "That column is full! Try another.";
+                continue;
+            }
+
+            msg = (turn == 1) ? "RED_DROP" : "YELLOW_DROP";
+            insertAnimation(x, y, turn);
+
+            board[y][x] = turn;
+
+            if (checkWin(turn)) {
+                triggerWinCelebration(turn);
+                cout << "\n\n=== GAME OVER! ===\n" << endl;
+                return; 
+            }
+
+            step++;
+            turn = (turn == 1) ? 2 : 1;
+            msg = (turn == 1) ? "P1_TURN" : "P2_TURN";
+        }
+        
+        drawGame();
+        cout << "\n\n=== GAME OVER: It's a Draw! ===\n" << endl;
+    }
+};
+
+
+class type
+{
+    public:
+        void typeText(string text, string color) 
+        {
+            if (color == "") cout << "\033[0m";
+            else if (color == "red") cout << "\033[31m";
+            else if (color == "blue") cout<<"\033[34m";
+            else if (color == "green") cout << "\033[32m";
+
+            for (int i = 0; i < text.size(); i++) 
+            {
+                cout << text[i] << flush;
+                this_thread::sleep_for(chrono::milliseconds(75));
+            }
+            cout << "\033[0m"; // Reset color
+        }
+
+        void loadingBar(int delayMs) 
+        {
+            for (int i = 0; i <= 100; i++) {
+                int percent = (i * 100) / 100;
+                cout << "\r" << percent << flush;
+                this_thread::sleep_for(chrono::milliseconds(delayMs));
+
+            }
+            for (int i = 0; i < 4; i++) 
+            {
+                this_thread::sleep_for(chrono::milliseconds(300));
+                cout << "\r\033[K" << flush; 
+                this_thread::sleep_for(chrono::milliseconds(300));
+                cout << "\r100%" << flush;  
+            }
+            cout << endl;
+        }
+};
+
+class animations
+{
+    private:
+        void coutc(string text)
+        {
+            cout<<text<<flush;
+            this_thread::sleep_for(chrono::milliseconds(100));
+            cout<<"\x1b[H\x1b[2J"; 
+        }
+    public:
+        void colorFade(string color, string text, bool flip)
+        {
+            /*
+            // Colors: {
+            // Reds: dark red to bright red
+            int red_shades[] = {52, 88, 124, 160, 196, 202, 208, 214, 220, 226};
+
+            // Oranges: dark orange to bright orange/yellow-orange
+            int orange_shades[] = {94, 130, 166, 172, 178, 184, 214, 220, 222, 226};
+
+            // Yellows: dark yellow to bright yellow
+            int yellow_shades[] = {100, 136, 172, 178, 184, 190, 226, 227, 228, 229};
+
+            // Greens: dark green to bright green
+            int green_shades[] = {22, 28, 34, 40, 46, 82, 118, 154, 190, 226};
+
+            // Blues: dark blue to bright cyan/blue
+            int blue_shades[] = {17, 18, 19, 20, 21, 27, 33, 39, 45, 51, 87, 123, 159, 195};
+
+            // Purples: dark purple to bright purple/magenta
+
+            
+            int purple_shades[] = {53, 89, 125, 131, 127, 93, 99, 135, 141, 147, 183, 219};
+            // }  */ 
+            // 'shade' list set-up {
+            vector<int> shade = {};
+            if (color == "r")
+            {
+                shade = {52, 88, 124, 160, 196, 202, 208, 214, 220, 226};
+            }
+            if (color == "o")
+            {
+                shade = {94, 130, 166, 172, 178, 184, 214, 220, 222, 226};
+            }
+            if (color == "y")
+            {
+                shade = {100, 136, 172, 178, 184, 190, 226, 227, 228, 229};
+            }
+            if (color == "g")
+            {
+                shade = {22, 28, 34, 40, 46, 82, 118, 154, 190, 226};
+            }
+            if (color == "b")
+            {
+                shade = {17, 18, 19, 20, 21, 27, 33, 39, 45, 51, 87, 123, 159, 195};
+            }
+            if (color == "p")
+            {
+                shade = {53, 89, 125, 131, 127, 93, 99, 135, 141, 147, 183, 219};
+            }
+            // }
+            if (flip) reverse(shade.begin(), shade.end());
+            for (int color : shade) 
+            /*
+            ALSO MEANS:
+            for (int i = 0; i <= sizeof(shade) / sizeof(shade[0]); i++)
+            {
+                int color = shade[i];
+            }
+            */
+            // Means the amount of items in shade and the 'i' in this case is color, and color is shade[i] normally.
+            {
+                cout << "\x1b[2K\r";
+                cout << "\033[38;5;" << color << "m" << text << "\033[0m "; // Color
+                this_thread::sleep_for(chrono::milliseconds(100));
+
+                cout.flush();
+            }
+        }
+        void intro(string text)
+        {
+            /*
+            stage size: 67 (horizontal) 10 (verticle),
+
+            */
+            type admin;
+            //admin.loadingBar(25);
+            // Arrow animation
+            for (int i = 0; i <= text.length()+2; i++)
+            {
+                cout<<"\x1b[2K\r"<<flush; //clear current line
+                for (int j = 0; j <= i; j++)
+                {
+                    cout<<"-"<<flush;   
+                }
+                cout<<"➳"<<flush;
+                this_thread::sleep_for(chrono::milliseconds(100));
+            }
+            string cur_frame = "";
+            for (int j = 0; j <= text.length()+2; j++)
+            {
+                cur_frame += "-"; 
+            }
+            cur_frame += "➳";
+            // Text animation text changes to words
+            for (int i = 0; i <= text.length()-1; i++)
+            {
+                cout<<"\x1b[2K\r"<<flush; //clear current line
+                cur_frame[i] = text[i];
+                cout<<cur_frame<<flush;
+                this_thread::sleep_for(chrono::milliseconds(100));
+            }
+            // Color change
+            text += "---➳";
+            colorFade("b", text, false);
+            colorFade("b", text, true);
+            
+        }
+        string getUserInput() {
+            string input;
+            cin >> input;
+            return input;
+        }
+
+    
+ 
+        
+};
+
+class games
+{
+    private:
+    string game;
+    long long money = 1000000000000;
+    public:
+    type admin;
+    void menu()
+    {
+        /* Games: 
+        Connect 4 THIRD DONE
+        Tic tac toe  PRIORITY DONE
+        Hangman  SECOND DONE
+        Battleship  LAST
+        */
+        
+        
+        admin.typeText("Welcome User \nPlease select a game to play (1, 2, 3, or 4)\n > 1. Tic Tac Toe\n > 2. Hangman\n > 3. Connect 4\n > 4. Battleship [IN MAINTNENCE]", "");
+        cout<<"\n > ";
+        cin>>game;
+        if (game == "1") tictactoe();
+        else if (game == "2") hangman();
+        else if (game=="3") connect4();
+        else menu2();
+    }
+    void menu2()
+    {
+        admin.typeText("I don't know that game! Please try again.", "");
+        cout<<"\n > ";
+        cin>>game;
+        if (game == "1") tictactoe();
+        else if (game == "2") hangman();
+        else if (game=="3") connect4();
+        else menu2();
+    }
+    void menu1()
+    {
+        cout << "\x1B[2J\x1B[H";
+        admin.typeText("Congratulations, user. You have completed a game. \nPlease select the game to play next. (1, 2, 3, or 4)\n > 1. Tic Tac Toe\n > 2. Hangman\n > 3. Connect 4\n > 4. Battleship\n", "");
+        cout<<"\n > ";
+        cin>>game;
+        if (game == "1") tictactoe();
+        else if (game == "2") hangman();
+        else if (game=="3") connect4();
+        else menu2();
+    }
+    void tictactoe()
+    {        
+        vector<char> b(9, ' ');
+        char p = 'X';
+        int move;
+    
+        while (true) {
+            cout<<"Placement: \n 0| 1| 2\n 3| 4| 5\n 6| 7| 8"<<endl;
+
+            cout << "\n";
+            for (int i = 0; i < 9; i++) {
+                cout << b[i];
+                if ((i + 1) % 3 == 0) cout << "\n";
+                else cout << " | ";
+            }
+            cout << "\n";
+    
+            cout << p << "'s turn (0-8): ";
+            cin >> move;
+    
+            if (move < 0 || move > 8 || b[move] != ' ') {
+                cout << "Illegal move.\n";
+                continue;
+            }
+    
+            b[move] = p;
+    
+            bool won = false;
+            int w[8][3] = {
+                {0,1,2},{3,4,5},{6,7,8},
+                {0,3,6},{1,4,7},{2,5,8},
+                {0,4,8},{2,4,6}
+            };
+            for (auto &c : w)
+                if (b[c[0]] == p && b[c[1]] == p && b[c[2]] == p)
+                    won = true;
+    
+            if (won) {
+                cout << "\n";
+                for (int i = 0; i < 9; i++) {
+                    cout << b[i];
+                    if ((i + 1) % 3 == 0) cout << "\n";
+                    else cout << " | ";
+                }
+                cout << "\n" << p << " wins!\n";
+                money += 100;
+                cout<<"You got 100 tickets."<<endl;
+                break;
+            }
+    
+            bool full = true;
+            for (char c : b) if (c == ' ') full = false;
+            if (full) {
+                cout << "\n";
+                for (int i = 0; i < 9; i++) {
+                    cout << b[i];
+                    if ((i + 1) % 3 == 0) cout << "\n";
+                    else cout << " | ";
+                }
+                cout << "\ndraw\n";
+                break;
+            }
+            cout << "\x1B[2J\x1B[H";
+            p = (p == 'X' ? 'O' : 'X');
+        }
+        menu1();
+    }
+    void hangman()
+    {
+        // Powerups DO LATER AFTER IMPLENTATION OF MONEY
+        /*
+        1. REVIVAL     150 dollars
+        2. Reveal half of all incorrect letters     75 dollars
+        */
+        bool hasShown = false;
+        // GRAPHICS {
+        string rod = R"(
+          +---+
+          |   |
+              |
+              |
+             ===
+        )";
+        
+        string head = R"(
+          +---+
+          |   |
+          O   |
+              |
+             ===
+        )";
+        
+        string body = R"(
+          +---+
+          |   |
+          O   |
+          |   |
+             ===
+        )";
+        
+        string body1 = R"(
+          +---+
+          |   |
+          O   |
+         /|   |
+             ===
+        )";
+        
+        string body2 = R"(
+          +---+
+          |   |
+          O   |
+         /|\  |
+             ===
+        )";
+        
+        string leg1 = R"(
+          +---+
+          |   |
+          O   |
+         /|\  |
+         /    |
+             ===
+        )";
+        
+        string leg2 = R"(
+          +---+
+          |   |
+          O   |
+         /|\  |
+         / \  |
+             ===
+        )";
+        //}
+        string lives[10] = {rod, head, body, body1, body2, leg1, leg2};
+        srand(time(0));
+        // setup {
+        int life = 7;
+        int round = 1;
+    
+        vector<char> alphabet;
+        for (char c = 'A'; c <= 'Z'; c++) alphabet.push_back(c);
+    
+        int n = rand() % 16 + 5;
+        string word = "";
+        for (int i = 0; i < n; i++)
+            word += alphabet[rand() % 26];
+    
+        string current(n, '_');
+        set<char> wrong, correct;
+        //}
+        while (life > 0 && current != word) {
+            
+            
+            cout << "\033[2J\033[1;1H";
+    
+            cout << "Lives: " << life << endl;
+            cout << "Round: " << round++ << endl;
+            cout << "--------------------------------\n\n";
+    
+            cout << lives[7-life]<<endl;
+    
+            cout << "---------------------------------\n";
+            for (char c : current) cout << c << ' ';
+            cout << "\n\n";
+    
+            for (char c : alphabet) {
+                if (wrong.count(c))
+                    cout << "\033[31m" << c << " \033[0m"; 
+                else
+                    cout << c << ' ';
+            }
+            if (life == 4 && hasShown == false)
+            {
+                // Show for a split second 
+                
+                admin.typeText("\n Do you want to see the answer for a very, very short while? It will cost 50 tickets. This is the only chance, too. (Y/N) ", "");
+                cout<<" > ";
+                string yn;
+                cin>>yn;
+                if ((yn == "Y" || yn == "y") && money >= 50)
+                {
+                    money -= 50;
+                    this_thread::sleep_for(chrono::milliseconds(n*100+n*n));
+                    cout<<word<<flush;
+                    this_thread::sleep_for(chrono::milliseconds(n*100));
+                    cout << "\033[2J\033[1;1H";
+                    hasShown = true;
+                }
+            }
+            cout << "\n\nGuess a letter: ";
+    
+            char g;
+            cin >> g;
+            g = toupper(g);
+    
+            if (wrong.count(g) || correct.count(g)) continue;
+    
+            bool hit = false;
+            for (int i = 0; i < n; i++) {
+                if (word[i] == g) {
+                    current[i] = g;
+                    hit = true;
+                }
+            }
+    
+            if (hit)
+                correct.insert(g);
+            else {
+                wrong.insert(g);
+                life--;
+            }
+        }
+    
+        cout << "\033[2J\033[1;1H";
+        if (current == word)
+            cout << "YOU WIN \nWord: " << word << endl;
+        else
+            cout << "YOU LOSE \nWord: " << word << endl;
+        this_thread::sleep_for(chrono::milliseconds(7500));
+        menu1();
+        }
+    void connect4()
+    {
+        
+        /* THE BOARD WILL LOOK LIKE THIS:
+        board[][5]  [] [] [] [] [] [] [] 
+        board[][4]  [] [] [] [] [] [] [] 
+        board[][3]  [] [] [] [] [] [] [] 
+        board[][2]  [] [] [] [] [] [] [] 
+        board[][1]  [] [] [] [] [] [] [] 
+        board[][0]  [] [] [] [] [] [] [] 
+                    0  1   2 3   4  5  6
+        */
+        
+        
+        
+        
+        
+        /*
+        LOGIC: 
+        input: row number (1-6)
+        BACKEND:
+    
+            VARIALBE HERE(WHAT GETS OUTPUTTED)
+            
+            
+            
+           check board[row][i]  (i is the nubmer from 0-5):
+            #1 if board[row][5] is not 0 -> variable = "Try again"
+            
+            
+            if board[row][i=0] is empty -> 
+            place at board[row][i]
+            
+            break (to leave the For loop)
+           *for loop continues* 
+        
+        
+        
+        ------------
+            red is 1
+            yellow is 2 
+            ------
+            
+            
+        IMPORTANT IMPORTANT HERE
+        CHECK WIN OR NOT 
+        there are 3 ways to win  
+        horizontal, vertical, sideways
+        NOW HERES THE HARD PART
+        horizontal and vertical is easy.
+        DIAGANOL IS HARD
+        
+        Logic for diagonal 
+        1) check x+1, y+1
+        2) cheeck x-1, y+1
+        3) check x+1,  y-1
+        4) check x-1, y-1 
+        LOGIC:
+            Variable for move: 1, 2, 3, or 4 (loko at rows 490-493 for guide)
+            TRY ALL 4, AND EVERY TIME RUN IT WITH THE VARIABLE 
+            
+        !!Connect 4 code now moved to the "connect4" class due to the large amount of functions and code in general!!
+            
+        */
+        Connect4 game;
+        game.run();
+        cout << "\x1B[2J\x1B[H"<<flush;
+        menu1();
+    }
+        
+    
+};
+
+int main()
+{
+    type admin;
+    animations a;
+    games user;
+    admin.loadingBar(10);
+    a.intro("Hello Controller!");
+    
+    cout << "\x1B[2J\x1B[H"; // Clear entire consle
+    user.menu();
+    
+   
+    return 0;
+}
+
+
+
