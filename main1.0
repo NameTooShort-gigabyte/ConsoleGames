@@ -10,8 +10,265 @@ using namespace std;
 #include <thread>
 #include <chrono>
 #include <string>
+#include <iostream>
+#include <string>
+#include <chrono>
+#include <thread>
+#include <unistd.h>   
+#include <termios.h>  
+#include <sys/select.h> 
+#include <cstdlib>
+#include <ctime>
+#include <cmath> 
 
-using namespace std;
+class EggCatchingGame {
+public:
+    static const int WIDTH = 40;
+    static const int HEIGHT = 20;
+
+    struct Point { 
+        int x, y; 
+    };
+
+    struct Egg {
+        float x, y;
+        float baseSpeed; 
+        float speed;
+        bool isSpecial;
+        bool isBlue;
+    };
+
+private:
+    int basketWidth;
+    Point basket;
+    Point prevBasket;
+    int prevBasketWidth;
+    int basketSpeed;
+    
+    int score;
+    int prevScore;
+    int lives;
+    int prevLives;
+    
+    Egg egg;
+    Point prevEgg;
+    bool gameOver;
+
+    struct termios org_opts, new_opts;
+
+    int kbhit() {
+        struct timeval tv = {0L, 0L};
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(0, &fds);
+        return select(1, &fds, NULL, NULL, &tv);
+    }
+
+    char getch() {
+        char buf = 0;
+        if (read(0, &buf, 1) < 0) {
+            perror("read()");
+        }
+        return buf;
+    }
+
+    void moveCursor(int x, int y) {
+        cout << "\033[" << (y + 2) << ";" << (x + 1) << "H";
+    }
+
+    float getSpeedMultiplier(int currentScore) {
+        if (currentScore < 300) return 1.0f;
+        if (currentScore < 1000) return 1.5f; 
+        
+        int tier = (int)log10(currentScore) - 2; 
+        return (float)pow(1.5, tier + 1);
+    }
+
+    Egg spawnEgg() {
+        Egg e;
+        e.x = (float)(rand() % (WIDTH - 4) + 2);
+        e.y = 1.0f;
+        
+        float baseStartSpeed = 0.15f;
+        e.baseSpeed = baseStartSpeed * getSpeedMultiplier(score);
+        e.speed = e.baseSpeed;
+        
+        int chance = rand() % 100;
+        if (chance == 0) {
+            e.isBlue = true;     
+            e.isSpecial = false;
+        } else if (chance < 10) {
+            e.isBlue = false;
+            e.isSpecial = true;  
+        } else {
+            e.isBlue = false;
+            e.isSpecial = false; 
+        }
+        return e;
+    }
+
+public:
+    EggCatchingGame() {
+        basketWidth = 6;
+        basket = { WIDTH / 2 - 3, HEIGHT - 2 };
+        prevBasket = basket;
+        prevBasketWidth = basketWidth;
+        basketSpeed = 3;
+        
+        score = 0;
+        prevScore = -1;
+        lives = 3;
+        prevLives = -1;
+        
+        gameOver = false;
+        egg = spawnEgg();
+        prevEgg = {(int)egg.x, (int)egg.y};
+    }
+
+    void initTerminal() {
+        tcgetattr(STDIN_FILENO, &org_opts);
+        new_opts = org_opts;
+        new_opts.c_lflag &= ~(ICANON | ECHO);
+        new_opts.c_cc[VMIN] = 1;
+        new_opts.c_cc[VTIME] = 0;
+        tcsetattr(STDIN_FILENO, TCSANOW, &new_opts);
+    }
+
+    void restoreTerminal() {
+        tcsetattr(STDIN_FILENO, TCSANOW, &org_opts);
+    }
+
+    void drawBoard() {
+        cout << "\033[2J\033[H"; 
+        for (int y = 0; y < HEIGHT; y++) {
+            for (int x = 0; x < WIDTH; x++) {
+                if (y == 0 || x == 0 || x == WIDTH - 1) {
+                    cout << "#";
+                } else {
+                    cout << " ";
+                }
+            }
+            cout << "\n";
+        }
+    }
+
+    void run() {
+        initTerminal();
+        drawBoard();
+
+        while (!gameOver) {
+            prevBasket = basket;
+            prevBasketWidth = basketWidth;
+            prevEgg = {(int)egg.x, (int)egg.y};
+
+            while (kbhit()) {
+                char key = getch();
+                if (key == 'a' || key == 'A') {
+                    basket.x -= basketSpeed;
+                    if (basket.x < 1) basket.x = 1; 
+                }
+                if (key == 'd' || key == 'D') {
+                    basket.x += basketSpeed;
+                    if (basket.x + basketWidth > WIDTH - 1) {
+                        basket.x = WIDTH - 1 - basketWidth;
+                    }
+                }
+                if (key == 27) { 
+                    gameOver = true;
+                }
+            }
+
+            egg.y += egg.speed;
+            egg.speed += 0.01f;
+
+            int intEggX = (int)egg.x;
+            int intEggY = (int)egg.y;
+            int prevIntEggX = (int)prevEgg.x;
+            int prevIntEggY = (int)prevEgg.y;
+
+            if (intEggY == basket.y) {
+                if (intEggX >= basket.x && intEggX < basket.x + basketWidth) {
+                    float scoreMultiplier = getSpeedMultiplier(score);
+
+                    if (egg.isBlue) {
+                        score += (int)(100 * scoreMultiplier);
+                        basketWidth += 2; 
+                        if (basketWidth > 14) basketWidth = 14; 
+                        if (basket.x + basketWidth > WIDTH - 1) {
+                            basket.x = WIDTH - 1 - basketWidth;
+                        }
+                    } else if (egg.isSpecial) {
+                        score += (int)(50 * scoreMultiplier);
+                        lives++;
+                    } else {
+                        score += (int)(10 * scoreMultiplier);
+                    }
+                    moveCursor(intEggX, intEggY);
+                    cout << " "; 
+                    egg = spawnEgg();
+                    prevEgg = {(int)egg.x, (int)egg.y};
+                }
+            }
+
+            // Fixed bottom boundary check to clear out missed eggs
+            if (intEggY >= HEIGHT - 1) {
+                if (!egg.isSpecial && !egg.isBlue) {
+                    lives--;
+                }
+                
+                // Clear the egg character from the bottom of the screen
+                moveCursor(intEggX, intEggY);
+                cout << " ";
+
+                if (lives <= 0) {
+                    gameOver = true;
+                } else {
+                    egg = spawnEgg();
+                    prevEgg = {(int)egg.x, (int)egg.y};
+                }
+            }
+
+            if (score != prevScore || lives != prevLives) {
+                cout << "\033[1;1HScore: " << score << "  |  Lives: " << string(lives, 'O') << "   ";
+                prevScore = score;
+                prevLives = lives;
+            }
+
+            if (basket.x != prevBasket.x || basketWidth != prevBasketWidth) {
+                moveCursor(prevBasket.x, prevBasket.y);
+                cout << string(prevBasketWidth, ' ') << flush; 
+            }
+            moveCursor(basket.x, basket.y);
+            string basketStr = "|" + string(basketWidth - 2, '=') + "|";
+            cout << basketStr;
+
+            if (intEggX != prevIntEggX || intEggY != prevIntEggY) {
+                moveCursor(prevIntEggX, prevIntEggY);
+                cout << " "; 
+            }
+            
+            // Only draw the egg if it hasn't fallen past the screen bounds
+            if (intEggY < HEIGHT - 1) {
+                moveCursor(intEggX, intEggY);
+                if (egg.isBlue) {
+                    cout << "\033[34mO\033[0m"; 
+                } else if (egg.isSpecial) {
+                    cout << "\033[31mO\033[0m"; 
+                } else {
+                    cout << "O"; 
+                }
+            }
+
+            cout << flush;
+            this_thread::sleep_for(chrono::milliseconds(50));
+        }
+
+        restoreTerminal();
+        cout << "\033[" << (HEIGHT + 3) << ";1H\n";
+        cout << "GAME OUT OF LIVES! Final Score: " << score << "\n";
+    }
+};
+
 
 class Connect4 {
 private:
@@ -387,9 +644,10 @@ class games
 {
     private:
     string game;
-    long long money = 1000000000000;
+    long long money = 1000000000000;\
     public:
     type admin;
+    //{ 
     void menu()
     {
         /* Games: 
@@ -400,12 +658,13 @@ class games
         */
         
         
-        admin.typeText("Welcome User \nPlease select a game to play (1, 2, 3, or 4)\n > 1. Tic Tac Toe\n > 2. Hangman\n > 3. Connect 4\n > 4. Battleship [IN MAINTNENCE]", "");
+        admin.typeText("Welcome User \nPlease select a game to play (1, 2, 3, 4, or 5)\n > 1. Tic Tac Toe\n > 2. Hangman\n > 3. Connect 4\n > 4. Battleship [IN MAINTNENCE]\n > 5. Egg Catching Game", "");
         cout<<"\n > ";
         cin>>game;
         if (game == "1") tictactoe();
         else if (game == "2") hangman();
         else if (game=="3") connect4();
+        else if (game=="5") eggCatch();
         else menu2();
     }
     void menu2()
@@ -416,19 +675,23 @@ class games
         if (game == "1") tictactoe();
         else if (game == "2") hangman();
         else if (game=="3") connect4();
+        else if (game=="5") eggCatch();
         else menu2();
     }
     void menu1()
     {
         cout << "\x1B[2J\x1B[H";
-        admin.typeText("Congratulations, user. You have completed a game. \nPlease select the game to play next. (1, 2, 3, or 4)\n > 1. Tic Tac Toe\n > 2. Hangman\n > 3. Connect 4\n > 4. Battleship\n", "");
+        admin.typeText("Congratulations, user. You have completed a game. \nPlease select the game to play next. (1, 2, 3, or 4)\n > 1. Tic Tac Toe\n > 2. Hangman\n > 3. Connect 4\n > 4. Battleship\n > 5. Egg Catching Game", "");
         cout<<"\n > ";
         cin>>game;
         if (game == "1") tictactoe();
         else if (game == "2") hangman();
         else if (game=="3") connect4();
+        else if (game=="5") eggCatch();
         else menu2();
     }
+    //} Menus (1=Game Complete, 2=Idk that game, just menu= normal 1st start up)
+    //{
     void tictactoe()
     {        
         vector<char> b(9, ' ');
@@ -713,14 +976,24 @@ class games
             TRY ALL 4, AND EVERY TIME RUN IT WITH THE VARIABLE 
             
         !!Connect 4 code now moved to the "connect4" class due to the large amount of functions and code in general!!
-            
+        add main1.0, add connect4 to function list
         */
         Connect4 game;
         game.run();
         cout << "\x1B[2J\x1B[H"<<flush;
         menu1();
     }
+    
+    //} Complete Games
+    //{
+    void eggCatch()
+    {
+        srand(time(0));
+        EggCatchingGame game;
+        game.run();
+    }
         
+    //} GAMES IN TESTING
     
 };
 
