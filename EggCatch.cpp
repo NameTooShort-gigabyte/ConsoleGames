@@ -66,24 +66,21 @@ private:
 
     struct termios org_opts, new_opts;
 
-    int kbhit() {
+    bool hasInput() {
         struct timeval tv = {0L, 0L};
         fd_set fds;
         FD_ZERO(&fds);
-        FD_SET(0, &fds);
-        return select(1, &fds, NULL, NULL, &tv);
+        FD_SET(STDIN_FILENO, &fds);
+        return select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv) > 0;
     }
 
-    char getch() {
-        char buf = 0;
-        if (read(0, &buf, 1) < 0) {
-            perror("read()");
-        }
-        return buf;
+    bool readByte(char& out) {
+        ssize_t n = read(STDIN_FILENO, &out, 1);
+        return n == 1;
     }
 
-    void moveCursor(int x, int y) {
-        cout << "\033[" << (y + 2) << ";" << (x + 1) << "H";
+    void appendCursor(string& out, int x, int y) {
+        out += "\033[" + to_string(y + 2) + ";" + to_string(x + 1) + "H";
     }
 
     float getSpeedMultiplier(int currentScore) {
@@ -115,11 +112,8 @@ private:
 
         if (durationTicks <= 1) return;
 
-        // 2 red eggs at random times during the swarm
         swarmRedDropTicks.push_back(1 + (rand() % (durationTicks - 1)));
         swarmRedDropTicks.push_back(1 + (rand() % (durationTicks - 1)));
-
-        // 1 blue egg at a random time during the swarm
         swarmBlueDropTicks.push_back(1 + (rand() % (durationTicks - 1)));
     }
 
@@ -134,7 +128,6 @@ private:
     }
 
     Egg makeEgg(float startY = 1.0f, bool allowYellow = true, int forcedType = 0) {
-        // forcedType: 0 = normal/random, 1 = red special, 2 = blue
         Egg e;
         e.x = (float)(rand() % (WIDTH - 4) + 2);
         e.y = startY;
@@ -142,7 +135,7 @@ private:
         e.prevY = (int)e.y;
         e.hasPrev = false;
 
-        float baseStartSpeed = 0.15f;
+        float baseStartSpeed = 0.016f;
         e.baseSpeed = baseStartSpeed * getSpeedMultiplier(score);
         e.speed = e.baseSpeed;
 
@@ -172,15 +165,15 @@ private:
 
         int dirRoll = rand() % 3;
         if (dirRoll == 0) {
-            e.driftX = -0.09f;
+            e.driftX = -0.01f;
         } else if (dirRoll == 1) {
-            e.driftX = 0.09f;
+            e.driftX = 0.01f;
         } else {
             e.driftX = 0.0f;
         }
 
-        e.minHomingSpeed = 0.08f;
-        e.maxHomingSpeed = 1.35f;
+        e.minHomingSpeed = 0.01f;
+        e.maxHomingSpeed = 0.18f;
 
         return e;
     }
@@ -197,7 +190,7 @@ public:
         basket = { WIDTH / 2 - 3, HEIGHT - 2 };
         prevBasket = basket;
         prevBasketWidth = basketWidth;
-        basketSpeed = 3;
+        basketSpeed = 1;
 
         score = 0;
         prevScore = -1;
@@ -217,8 +210,9 @@ public:
     void initTerminal() {
         tcgetattr(STDIN_FILENO, &org_opts);
         new_opts = org_opts;
-        new_opts.c_lflag &= ~(ICANON | ECHO);
-        new_opts.c_cc[VMIN] = 1;
+        new_opts.c_lflag &= ~(ICANON | ECHO | IXON);
+        new_opts.c_iflag &= ~(IXON | ICRNL);
+        new_opts.c_cc[VMIN] = 0;
         new_opts.c_cc[VTIME] = 0;
         tcsetattr(STDIN_FILENO, TCSANOW, &new_opts);
     }
@@ -228,250 +222,299 @@ public:
     }
 
     void drawBoard() {
-        cout << "\033[2J\033[H";
+        string out;
+        out.reserve(WIDTH * HEIGHT * 2);
+        out += "\033[2J\033[H\033[?25l";
         for (int y = 0; y < HEIGHT; y++) {
             for (int x = 0; x < WIDTH; x++) {
                 if (y == 0 || x == 0 || x == WIDTH - 1) {
-                    cout << "#";
+                    out += '#';
                 } else {
-                    cout << " ";
+                    out += ' ';
                 }
             }
-            cout << "\n";
+            out += '\n';
         }
-    }
-
-    void clearEggCell(int x, int y) {
-        if (x >= 1 && x < WIDTH - 1 && y >= 1 && y < HEIGHT - 1) {
-            moveCursor(x, y);
-            cout << " ";
-        }
+        cout << out << flush;
     }
 
     void run() {
         initTerminal();
         drawBoard();
 
+        using clock = chrono::steady_clock;
+        const auto frameDuration = chrono::milliseconds(16);
+        const auto physicsInterval = chrono::milliseconds(32); // Decouples egg/swarm load from input polling
+        const auto holdGrace = chrono::milliseconds(160);
+        const auto stepInterval = chrono::milliseconds(45);
+
+        auto nextFrame = clock::now();
+        auto lastPhysics = clock::now();
+        auto lastKeyTime = clock::time_point{};
+        auto lastStepTime = clock::time_point{};
+        int heldDir = 0;
+
+        string frameOut;
+        frameOut.reserve(2048);
+
         while (!gameOver) {
+            auto now = clock::now();
             prevBasket = basket;
             prevBasketWidth = basketWidth;
 
-            while (kbhit()) {
-                char key = getch();
+            // 1. Fast input polling (unchanged responsiveness)
+            int reads = 0;
+            while (reads < 64 && hasInput()) {
+                char key = 0;
+                if (!readByte(key)) break;
+                reads++;
+
                 if (key == 'a' || key == 'A') {
-                    basket.x -= basketSpeed;
-                    if (basket.x < 1) basket.x = 1;
-                }
-                if (key == 'd' || key == 'D') {
-                    basket.x += basketSpeed;
-                    if (basket.x + basketWidth > WIDTH - 1) {
-                        basket.x = WIDTH - 1 - basketWidth;
-                    }
-                }
-                if (key == 27) {
+                    heldDir = -1;
+                    lastKeyTime = now;
+                } else if (key == 'd' || key == 'D') {
+                    heldDir = 1;
+                    lastKeyTime = now;
+                } else if (key == 27 || key == 'q' || key == 'Q') {
                     gameOver = true;
                 }
             }
 
-            int maxEggsNow = (swarmTicksRemaining > 0) ? MAX_ACTIVE_EGGS : 1;
+            if (heldDir != 0 && (now - lastKeyTime) > holdGrace) {
+                heldDir = 0;
+            }
 
-            if (swarmTicksRemaining > 0) {
-                swarmTicksRemaining--;
+            if (heldDir != 0 && (now - lastStepTime) >= stepInterval) {
+                basket.x += heldDir * basketSpeed;
+                basket.x = max(1, min(WIDTH - 1 - basketWidth, basket.x));
+                lastStepTime = now;
+            }
 
-                if ((int)eggs.size() < maxEggsNow) {
-                    if (consumeScheduledDrop(swarmBlueDropTicks, swarmTicksRemaining)) {
-                        trySpawnEgg(maxEggsNow, 2);
-                        spawnCooldown = 12;
-                    } else if (consumeScheduledDrop(swarmRedDropTicks, swarmTicksRemaining)) {
-                        trySpawnEgg(maxEggsNow, 1);
-                        spawnCooldown = 12;
+            frameOut.clear();
+
+            // 2. Physics + swarm updates at a steady interval (prevents swarm frame spikes)
+            if ((now - lastPhysics) >= physicsInterval && !gameOver) {
+                lastPhysics = now;
+
+                // Clear previous egg positions only when physics advances
+                for (size_t i = 0; i < eggs.size(); i++) {
+                    if (eggs[i].hasPrev) {
+                        int px = eggs[i].prevX;
+                        int py = eggs[i].prevY;
+                        if (px >= 1 && px < WIDTH - 1 && py >= 1 && py < HEIGHT - 1) {
+                            appendCursor(frameOut, px, py);
+                            frameOut += ' ';
+                        }
                     }
                 }
-            } else {
-                if (swarmCooldown > 0) {
+
+                int maxEggsNow = (swarmTicksRemaining > 0) ? MAX_ACTIVE_EGGS : 1;
+
+                if (swarmTicksRemaining > 0) {
+                    swarmTicksRemaining--;
+                } else if (swarmCooldown > 0) {
                     swarmCooldown--;
                 } else if ((rand() % 50) == 0) {
-                    swarmTicksRemaining = 140;
+                    swarmTicksRemaining = 420;
                     swarmYellowBudget = rollSwarmYellowCount();
                     scheduleSwarmSpecialDrops(swarmTicksRemaining);
-                    swarmCooldown = 200;
+                    swarmCooldown = 600;
                     spawnCooldown = 0;
                     maxEggsNow = MAX_ACTIVE_EGGS;
                 }
-            }
 
-            if (spawnCooldown > 0) {
-                spawnCooldown--;
-            } else if ((int)eggs.size() < maxEggsNow) {
-                trySpawnEgg(maxEggsNow, 0);
-                spawnCooldown = (swarmTicksRemaining > 0) ? 12 : 45;
-            }
-
-            for (size_t i = 0; i < eggs.size(); i++) {
-                if (eggs[i].hasPrev) {
-                    clearEggCell(eggs[i].prevX, eggs[i].prevY);
-                }
-            }
-
-            for (size_t i = 0; i < eggs.size() && !gameOver; ) {
-                Egg& e = eggs[i];
-                e.y += e.speed;
-                e.speed += 0.01f;
-
-                if (e.y >= 1.0f) {
-                    float candidateX = e.x;
-                    if (e.isYellow) {
-                        float targetX = basket.x + (basketWidth / 2.0f);
-                        float dx = targetX - e.x;
-
-                        float fallSpan = (float)(basket.y - 1);
-                        float fallProgress = (fallSpan > 0.0f) ? ((e.y - 1.0f) / fallSpan) : 1.0f;
-                        if (fallProgress < 0.0f) fallProgress = 0.0f;
-                        if (fallProgress > 1.0f) fallProgress = 1.0f;
-
-                        float ramp = fallProgress * fallProgress;
-                        float homingSpeed = e.minHomingSpeed + (e.maxHomingSpeed - e.minHomingSpeed) * ramp;
-
-                        if (fabs(dx) <= homingSpeed) {
-                            candidateX = targetX;
+                if (spawnCooldown > 0) {
+                    spawnCooldown--;
+                } else if ((int)eggs.size() < maxEggsNow) {
+                    if (swarmTicksRemaining > 0) {
+                        if (consumeScheduledDrop(swarmBlueDropTicks, swarmTicksRemaining)) {
+                            trySpawnEgg(maxEggsNow, 2);
+                        } else if (consumeScheduledDrop(swarmRedDropTicks, swarmTicksRemaining)) {
+                            trySpawnEgg(maxEggsNow, 1);
                         } else {
-                            candidateX += (dx > 0 ? homingSpeed : -homingSpeed);
+                            trySpawnEgg(maxEggsNow, 0);
                         }
+                        spawnCooldown = 36;
                     } else {
-                        candidateX += e.driftX;
-                        if (candidateX < 1.0f) {
-                            candidateX = 1.0f;
-                            e.driftX = -e.driftX;
-                        } else if (candidateX > (float)(WIDTH - 2)) {
-                            candidateX = (float)(WIDTH - 2);
-                            e.driftX = -e.driftX;
+                        trySpawnEgg(maxEggsNow, 0);
+                        spawnCooldown = 135;
+                    }
+                }
+
+                for (size_t i = 0; i < eggs.size() && !gameOver; ) {
+                    Egg& e = eggs[i];
+                    e.y += e.speed;
+                    e.speed += 0.0008f;
+
+                    if (e.y >= 1.0f) {
+                        float candidateX = e.x;
+                        if (e.isYellow) {
+                            float targetX = basket.x + (basketWidth / 2.0f);
+                            float dx = targetX - e.x;
+
+                            float fallSpan = (float)(basket.y - 1);
+                            float fallProgress = (fallSpan > 0.0f) ? ((e.y - 1.0f) / fallSpan) : 1.0f;
+                            if (fallProgress < 0.0f) fallProgress = 0.0f;
+                            if (fallProgress > 1.0f) fallProgress = 1.0f;
+
+                            float ramp = fallProgress * fallProgress;
+                            float homingSpeed = e.minHomingSpeed + (e.maxHomingSpeed - e.minHomingSpeed) * ramp;
+
+                            if (fabs(dx) <= homingSpeed) {
+                                candidateX = targetX;
+                            } else {
+                                candidateX += (dx > 0 ? homingSpeed : -homingSpeed);
+                            }
+                        } else {
+                            candidateX += e.driftX;
+                            if (candidateX < 1.0f) {
+                                candidateX = 1.0f;
+                                e.driftX = -e.driftX;
+                            } else if (candidateX > (float)(WIDTH - 2)) {
+                                candidateX = (float)(WIDTH - 2);
+                                e.driftX = -e.driftX;
+                            }
                         }
+
+                        if (candidateX < 1.0f) candidateX = 1.0f;
+                        if (candidateX > (float)(WIDTH - 2)) candidateX = (float)(WIDTH - 2);
+                        e.x = candidateX;
                     }
 
-                    if (candidateX < 1.0f) candidateX = 1.0f;
-                    if (candidateX > (float)(WIDTH - 2)) candidateX = (float)(WIDTH - 2);
-                    e.x = candidateX;
-                }
+                    int intEggX = (int)e.x;
+                    int intEggY = (int)e.y;
+                    bool removed = false;
 
-                int intEggX = (int)e.x;
-                int intEggY = (int)e.y;
+                    if (intEggY == basket.y) {
+                        if (intEggX >= basket.x && intEggX < basket.x + basketWidth) {
+                            float scoreMultiplier = getSpeedMultiplier(score);
 
-                bool removed = false;
+                            if (e.isBlue) {
+                                score += (int)(100 * scoreMultiplier);
+                                basketWidth += 2;
+                                if (basketWidth > MAX_BASKET_WIDTH) basketWidth = MAX_BASKET_WIDTH;
+                                if (basket.x + basketWidth > WIDTH - 1) {
+                                    basket.x = WIDTH - 1 - basketWidth;
+                                }
+                            } else if (e.isSpecial) {
+                                score += (int)(50 * scoreMultiplier);
+                                lives++;
+                            } else if (e.isYellow) {
+                                score -= (int)(50 * scoreMultiplier);
+                                if (score < 0) {
+                                    score = 0;
+                                    lives--;
+                                }
 
-                if (intEggY == basket.y) {
-                    if (intEggX >= basket.x && intEggX < basket.x + basketWidth) {
-                        float scoreMultiplier = getSpeedMultiplier(score);
+                                if (basketWidth > MIN_BASKET_WIDTH) {
+                                    basketWidth -= 2;
+                                    if (basketWidth < MIN_BASKET_WIDTH) {
+                                        basketWidth = MIN_BASKET_WIDTH;
+                                    }
+                                } else {
+                                    lives -= 2;
+                                }
 
-                        if (e.isBlue) {
-                            score += (int)(100 * scoreMultiplier);
-                            basketWidth += 2;
-                            if (basketWidth > MAX_BASKET_WIDTH) basketWidth = MAX_BASKET_WIDTH;
-                            if (basket.x + basketWidth > WIDTH - 1) {
-                                basket.x = WIDTH - 1 - basketWidth;
-                            }
-                        } else if (e.isSpecial) {
-                            score += (int)(50 * scoreMultiplier);
-                            lives++;
-                        } else if (e.isYellow) {
-                            score -= (int)(50 * scoreMultiplier);
-                            if (score < 0) {
-                                score = 0;
-                                lives--;
-                            }
-
-                            if (basketWidth > MIN_BASKET_WIDTH) {
-                                basketWidth -= 2;
-                                if (basketWidth < MIN_BASKET_WIDTH) {
-                                    basketWidth = MIN_BASKET_WIDTH;
+                                if (lives <= 0) {
+                                    lives = 0;
+                                    gameOver = true;
                                 }
                             } else {
-                                lives -= 2;
+                                score += (int)(10 * scoreMultiplier);
                             }
 
-                            if (lives <= 0) {
-                                lives = 0;
-                                gameOver = true;
+                            if (intEggX >= 1 && intEggX < WIDTH - 1 && intEggY >= 1 && intEggY < HEIGHT - 1) {
+                                appendCursor(frameOut, intEggX, intEggY);
+                                frameOut += ' ';
                             }
-                        } else {
-                            score += (int)(10 * scoreMultiplier);
+                            eggs.erase(eggs.begin() + i);
+                            removed = true;
+                        }
+                    } else if (intEggY >= HEIGHT - 1) {
+                        if (!e.isSpecial && !e.isBlue && !e.isYellow) {
+                            lives--;
                         }
 
-                        clearEggCell(intEggX, intEggY);
+                        if (intEggX >= 1 && intEggX < WIDTH - 1 && intEggY >= 1 && intEggY < HEIGHT - 1) {
+                            appendCursor(frameOut, intEggX, intEggY);
+                            frameOut += ' ';
+                        }
                         eggs.erase(eggs.begin() + i);
                         removed = true;
-                    }
-                } else if (intEggY >= HEIGHT - 1) {
-                    if (!e.isSpecial && !e.isBlue && !e.isYellow) {
-                        lives--;
+
+                        if (lives <= 0) {
+                            lives = 0;
+                            gameOver = true;
+                        }
                     }
 
-                    clearEggCell(intEggX, intEggY);
-                    eggs.erase(eggs.begin() + i);
-                    removed = true;
-
-                    if (lives <= 0) {
-                        lives = 0;
-                        gameOver = true;
+                    if (!removed) {
+                        e.prevX = intEggX;
+                        e.prevY = intEggY;
+                        e.hasPrev = (intEggY >= 1 && intEggY < HEIGHT - 1);
+                        i++;
                     }
                 }
 
-                if (!removed) {
-                    e.prevX = intEggX;
-                    e.prevY = intEggY;
-                    e.hasPrev = (intEggY >= 1 && intEggY < HEIGHT - 1);
-                    i++;
+                if (!gameOver && eggs.empty()) {
+                    trySpawnEgg(maxEggsNow, 0);
+                }
+
+                if (!gameOver) {
+                    for (size_t i = 0; i < eggs.size(); i++) {
+                        const Egg& e = eggs[i];
+                        int intEggX = (int)e.x;
+                        int intEggY = (int)e.y;
+                        if (intEggY >= 1 && intEggY < HEIGHT - 1) {
+                            appendCursor(frameOut, intEggX, intEggY);
+                            if (e.isBlue) {
+                                frameOut += "\033[34mO\033[0m";
+                            } else if (e.isSpecial) {
+                                frameOut += "\033[31mO\033[0m";
+                            } else if (e.isYellow) {
+                                frameOut += "\033[33mO\033[0m";
+                            } else {
+                                frameOut += 'O';
+                            }
+                        }
+                    }
                 }
             }
 
-            if (!gameOver && eggs.empty()) {
-                trySpawnEgg(maxEggsNow, 0);
-            }
-
+            // 3. HUD & basket draw (only when changed)
             bool swarmActive = (swarmTicksRemaining > 0);
             if (score != prevScore || lives != prevLives || swarmActive != prevSwarmActive) {
-                cout << "\033[1;1H\033[2KScore: " << score
-                     << "  |  Lives: " << string(max<int>(0, lives), 'O')
-                     << (swarmActive ? "  |  [SWARM!]" : "");
+                frameOut += "\033[1;1H\033[2KScore: " + to_string(score) +
+                            "  |  Lives: " + string(max<int>(0, lives), 'O') +
+                            (swarmActive ? "  |  [SWARM!]" : "");
                 prevScore = score;
                 prevLives = lives;
                 prevSwarmActive = swarmActive;
             }
 
             if (basket.x != prevBasket.x || basketWidth != prevBasketWidth) {
-                moveCursor(prevBasket.x, prevBasket.y);
-                cout << string(prevBasketWidth, ' ') << flush;
-            }
-            moveCursor(basket.x, basket.y);
-            string basketStr = "|" + string(basketWidth - 2, '=') + "|";
-            cout << basketStr;
-
-            if (!gameOver) {
-                for (size_t i = 0; i < eggs.size(); i++) {
-                    const Egg& e = eggs[i];
-                    int intEggX = (int)e.x;
-                    int intEggY = (int)e.y;
-                    if (intEggY >= 1 && intEggY < HEIGHT - 1) {
-                        moveCursor(intEggX, intEggY);
-                        if (e.isBlue) {
-                            cout << "\033[34mO\033[0m";
-                        } else if (e.isSpecial) {
-                            cout << "\033[31mO\033[0m";
-                        } else if (e.isYellow) {
-                            cout << "\033[33mO\033[0m";
-                        } else {
-                            cout << "O";
-                        }
-                    }
-                }
+                appendCursor(frameOut, prevBasket.x, prevBasket.y);
+                frameOut += string(prevBasketWidth, ' ');
+                appendCursor(frameOut, basket.x, basket.y);
+                frameOut += "|" + string(basketWidth - 2, '=') + "|";
             }
 
-            cout << flush;
-            this_thread::sleep_for(chrono::milliseconds(50));
+            if (!frameOut.empty()) {
+                cout << frameOut << flush;
+            }
+
+            nextFrame += frameDuration;
+            now = clock::now();
+            if (nextFrame > now) {
+                this_thread::sleep_until(nextFrame);
+            } else {
+                nextFrame = now;
+            }
         }
 
         restoreTerminal();
-        cout << "\033[" << (HEIGHT + 3) << ";1H\n";
-        cout << "GAME OUT OF LIVES! Final Score: " << score << "\n";
+        cout << "\033[?25h\033[" << (HEIGHT + 3) << ";1H\n";
+        cout << "GAME OVER! Final Score: " << score << "\n";
     }
 };
 
